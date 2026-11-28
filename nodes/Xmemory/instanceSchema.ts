@@ -54,6 +54,14 @@ export function xmdWrittenAsJson(text: string): IDataObject | undefined {
 // A lone UTF-16 surrogate: in Unicode mode a surrogate pair is one code point outside the class.
 const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
 
+// `text` with each lone UTF-16 code unit written as its JSON escape. The decoded values hold none (`schemaRefusal`
+// refused them), so a lone unit here is the literal half of a pair whose other half the text escapes; a request's
+// UTF-8 would turn that half into U+FFFD, and its escape keeps the pair. Valid JSON holds one only inside a string, so
+// no number token changes.
+function escapeLoneUnits(text: string): string {
+	return text.replace(/[\uD800-\uDFFF]/gu, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 // Why XMD written as JSON with a lone surrogate is refused before any request: xmemory cannot take one.
 export const LONE_SURROGATE_REFUSAL =
 	'The schema holds an unpaired UTF-16 surrogate in a name or a string, which xmemory cannot take, so nothing was ' +
@@ -112,7 +120,7 @@ export function requestBody(body: IDataObject): string {
 	}
 	const rest: IDataObject = { ...body };
 	delete rest.instance_schema;
-	const written = `{"yml":{"value":${source.trim()}}}`;
+	const written = `{"yml":{"value":${escapeLoneUnits(source.trim())}}}`;
 	const head = JSON.stringify(rest);
 	return head === '{}' ? `{"instance_schema":${written}}` : `${head.slice(0, -1)},"instance_schema":${written}}`;
 }
