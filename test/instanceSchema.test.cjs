@@ -2,7 +2,13 @@
 // node:test and node:assert only, so the package gains no dependency.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { instanceSchemaBody, JSON_SCHEMA_DEPRECATION, requestBody } = require('../dist/nodes/Xmemory/instanceSchema.js');
+const {
+	instanceSchemaBody,
+	JSON_SCHEMA_DEPRECATION,
+	LONE_SURROGATE_REFUSAL,
+	requestBody,
+	schemaRefusal,
+} = require('../dist/nodes/Xmemory/instanceSchema.js');
 
 const XMD_AS_JSON = JSON.stringify({
 	objects: { Ticket: { fields: { code: { type: 'str', required: true } }, primary_key: ['code'] } },
@@ -144,11 +150,21 @@ test("the schema's text keeps its own place in the request, so no other field ca
 	assert.ok(written.includes('"instance_schema":{"yml":{"value":{"objects": {"Gauge"'), written);
 });
 
-test('a lone surrogate in the schema goes as its JSON escape, never as the character', () => {
-	// Written as the character, the request's UTF-8 would turn it into U+FFFD.
-	const text =
-		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "default": "a\ud800b"}}}}, "relations": {}}';
-	const written = requestBody({ name: 'Tickets', instance_schema: body('json', text).schema });
-	assert.ok(written.includes('"default": "a\\ud800b"'), written);
-	assert.ok(!written.includes('\ud800'), written);
+test('XMD written as JSON that holds a lone surrogate is refused, a surrogate pair is not', () => {
+	// As a character or escaped, in a value or a name: refused before any request, since xmemory cannot take one.
+	for (const text of [
+		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "default": "a\ud800b"}}}}, "relations": {}}',
+		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "default": "a\\ud800b"}}}}, "relations": {}}',
+		'{"objects": {"Tick\udc00et": {"fields": {"code": {"type": "str"}}}}, "relations": {}}',
+	]) {
+		assert.equal(schemaRefusal('json', text), LONE_SURROGATE_REFUSAL, text);
+	}
+	const pair =
+		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "default": "a\ud83d\ude00b"}}}}, "relations": {}}';
+	assert.equal(schemaRefusal('json', pair), undefined);
+	// YAML is sent as its text, read by the API.
+	const yaml = 'objects:\n  Ticket: {fields: {code: {type: str, default: "a\\ud800b"}}}';
+	assert.equal(schemaRefusal('yml', yaml), undefined);
+	const written = requestBody({ name: 'Tickets', instance_schema: body('json', pair).schema });
+	assert.ok(written.includes('"default": "a\ud83d\ude00b"'), written);
 });

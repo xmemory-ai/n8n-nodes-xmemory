@@ -14,7 +14,7 @@ import {
 	type JsonObject,
 } from 'n8n-workflow';
 
-import { instanceSchemaBody, requestBody, type SchemaFormat } from './instanceSchema';
+import { instanceSchemaBody, requestBody, schemaRefusal, type SchemaFormat } from './instanceSchema';
 import { rejectionDetails, warningMessages } from './rejection';
 import { extractionLogicField } from './writeBody';
 
@@ -146,6 +146,11 @@ function buildCreateInstanceBody(
 			'Schema Text is required: Xmemory needs a valid XMD schema to create an instance.',
 			{ itemIndex },
 		);
+	}
+
+	const refusal = schemaRefusal(schemaFormat, schemaText);
+	if (refusal !== undefined) {
+		throw new NodeOperationError(ctx.getNode(), refusal, { itemIndex });
 	}
 
 	return {
@@ -784,7 +789,19 @@ export class Xmemory implements INodeType {
 					throw new NodeApiError(this.getNode(), error as JsonObject, { itemIndex, message, description });
 				}
 
-				throw new NodeApiError(this.getNode(), error as JsonObject, { itemIndex });
+				// Any other failure keeps the request's hints in its description, after the HTTP helper's own.
+				const hinted = errorDescription(undefined, hints);
+				if (error instanceof NodeApiError) {
+					if (hinted !== undefined) {
+						error.description = error.description ? `${error.description}\n\n${hinted}` : hinted;
+					}
+					error.context.itemIndex = itemIndex;
+					throw new NodeApiError(this.getNode(), error as unknown as JsonObject);
+				}
+				throw new NodeApiError(this.getNode(), error as JsonObject, {
+					itemIndex,
+					...(hinted !== undefined ? { description: hinted } : {}),
+				});
 			}
 		}
 
