@@ -25,7 +25,7 @@ const REFUSED = { code: 'VALIDATION_ERROR', message: 'Rejected.', details: { rej
 // A run of the node over `items` items: `params` are its parameters, or the function giving an item's parameters by its
 // index, and `answer` what the transport does with each request, given the request and its item's index. `hints` are
 // the hints' messages, in order; `added` the hint objects as the node gave them.
-async function run(params, answer, { continueOnFail = false, items = 1 } = {}) {
+async function run(params, answer, { continueOnFail = false, items = 1, hinting = true } = {}) {
 	const requests = [];
 	const hints = [];
 	const added = [];
@@ -38,10 +38,15 @@ async function run(params, answer, { continueOnFail = false, items = 1 } = {}) {
 		getCredentials: async () => ({ baseUrl: 'https://api.example.test/' }),
 		getNode: () => NODE,
 		continueOnFail: () => continueOnFail,
-		addExecutionHints: (...hinted) => {
-			added.push(...hinted);
-			hints.push(...hinted.map((hint) => hint.message));
-		},
+		// An older n8n host's context has no addExecutionHints (`hinting: false`).
+		...(hinting
+			? {
+					addExecutionHints: (...hinted) => {
+						added.push(...hinted);
+						hints.push(...hinted.map((hint) => hint.message));
+					},
+				}
+			: {}),
 		helpers: {
 			httpRequestWithAuthentication: async function (_credentials, options) {
 				requests.push(options);
@@ -89,7 +94,8 @@ test('a write refused over HTTP throws the legible message with the rejection, o
 	assert.equal(thrown, refused);
 	assert.equal(thrown.httpCode, '400');
 	assert.match(thrown.message, /Rejected\./);
-	assert.equal(thrown.description, JSON.stringify(REJECTION, null, 2));
+	// After the HTTP helper's own description, when it has one.
+	assert.ok(thrown.description.endsWith(JSON.stringify(REJECTION, null, 2)), thrown.description);
 	assert.equal(thrown.context.itemIndex, 1);
 });
 
@@ -100,6 +106,9 @@ test('a write refused inside a 200 envelope stops with the legible message and t
 		(_options, index) => (index === 0 ? { items: [{ write_id: 'w1' }] } : { errors: [REFUSED] }),
 		{ items: 2 },
 	);
+	// An upstream refusal, so a NodeApiError, as the repository's node guide asks.
+	assert.ok(thrown instanceof NodeApiError);
+	assert.equal(thrown.httpCode, '200');
 	assert.match(thrown.message, /Rejected\./);
 	assert.equal(thrown.description, JSON.stringify(REJECTION, null, 2));
 	assert.equal(thrown.context.itemIndex, 1);
@@ -160,7 +169,10 @@ test("a stored write's warnings become hints, each in its order, beside the writ
 const CREATE = { operation: 'create_instance', clusterId: 'c1', instanceName: 'Tickets', schemaFormat: 'json' };
 
 test('Create Instance sends XMD written as JSON as the parsed object', async () => {
-	const schema = { objects: { Ticket: { fields: { code: { type: 'str', required: true } }, primary_key: ['code'] } } };
+	const schema = {
+		objects: { Ticket: { fields: { code: { type: 'str', required: true } }, primary_key: ['code'] } },
+		relations: {},
+	};
 	const { requests, hints, thrown, output } = await run({ ...CREATE, schemaText: JSON.stringify(schema) }, () => ({
 		items: [{ id: 'inst-1' }],
 	}));
@@ -251,4 +263,51 @@ test("Create Instance's deprecation hint reaches the item Continue On Fail emits
 		{ continueOnFail: true },
 	);
 	assert.deepEqual(output[0][0].json.hints, [JSON_SCHEMA_DEPRECATION]);
+});
+
+test("Create Instance and a write run on an older n8n host whose context has no addExecutionHints", async () => {
+	// The hint is left out there, and the request that went out is not stopped after it went.
+	const legacy = JSON.stringify({ type: 'object', properties: { code: { type: 'string' } } });
+	const created = await run({ ...CREATE, schemaText: legacy }, () => ({ items: [{ id: 'inst-1' }] }), {
+		hinting: false,
+	});
+	assert.equal(created.thrown, undefined);
+	assert.equal(created.output[0][0].json.id, 'inst-1');
+	const written = await run(
+		WRITE,
+		() => ({ items: [{ write_id: 'w1' }], warnings: [{ code: 'EXAMPLE_WARNING', message: 'A note.' }] }),
+		{ hinting: false },
+	);
+	assert.equal(written.thrown, undefined);
+	assert.deepEqual(written.output, [[{ json: { write_id: 'w1' }, pairedItem: { item: 0 } }]]);
+});
+
+test("a structured refusal of a legacy schema keeps the HTTP helper's description beside the hint", async () => {
+	const legacy = JSON.stringify({ type: 'object', properties: { code: { type: 'string' } } });
+	let refused;
+	const { thrown, hints } = await run({ ...CREATE, schemaText: legacy }, () => {
+		refused = new NodeApiError(
+			NODE,
+			{ message: 'Request failed with status code 422', httpCode: '422' },
+			{ httpCode: '422', description: 'The helper said this.' },
+		);
+		refused.context.data = { errors: [{ code: 'INVALID_INPUT', message: 'The schema is not valid.' }] };
+		throw refused;
+	});
+	assert.equal(thrown, refused);
+	assert.equal(hints.length, 1);
+	assert.equal(thrown.description, `The helper said this.\n\n${hints[0]}`);
+});
+
+test('Create Instance sends a legacy JSON Schema and a YAML schema as given, and its hint to the output pane', async () => {
+	const legacy = JSON.stringify({ type: 'object', properties: { code: { type: 'string' } } });
+	const asJson = await run({ ...CREATE, schemaText: legacy }, () => ({ items: [{ id: 'inst-1' }] }));
+	assert.deepEqual(JSON.parse(asJson.requests[0].body).instance_schema, { json_schema: { value: legacy } });
+	assert.deepEqual(asJson.added.map(({ type, location }) => ({ type, location })), [
+		{ type: 'warning', location: 'outputPane' },
+	]);
+	const yaml = 'objects:\n  Ticket:\n    fields:\n      code: {type: str}\nrelations: {}\n';
+	const asYaml = await run({ ...CREATE, schemaFormat: 'yml', schemaText: yaml }, () => ({ items: [{ id: 'inst-1' }] }));
+	assert.deepEqual(JSON.parse(asYaml.requests[0].body).instance_schema, { yml: { value: yaml } });
+	assert.deepEqual(asYaml.added, []);
 });

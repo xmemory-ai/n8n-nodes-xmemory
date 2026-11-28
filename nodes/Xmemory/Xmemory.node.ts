@@ -156,10 +156,21 @@ function buildCreateInstanceBody(
 	return {
 		name,
 		instance_schema: instanceSchemaBody(schemaFormat, schemaText, (message) => {
-			ctx.addExecutionHints({ message, type: 'warning', location: 'outputPane' });
+			addHint(ctx, message);
 			hinted(message);
 		}),
 	};
+}
+
+// The refusals of a 200 envelope the node throws as NodeApiErrors, which its catch rethrows as they are.
+const ENVELOPE_REFUSALS = new WeakSet<object>();
+
+// A warning shown in the output pane, where the workflow author reads the result. An older n8n host's execution
+// context has no addExecutionHints, so the hint is left out there rather than stopping a run whose request went out.
+function addHint(ctx: IExecuteFunctions, message: string): void {
+	if (typeof ctx.addExecutionHints === 'function') {
+		ctx.addExecutionHints({ message, type: 'warning', location: 'outputPane' });
+	}
 }
 
 // A failed item's description: the rejection's details when the API sent them, and the request's hints.
@@ -718,16 +729,21 @@ export class Xmemory implements INodeType {
 						});
 						continue;
 					}
-					throw new NodeOperationError(this.getNode(), message, {
+					// An upstream refusal, so a NodeApiError, which the catch below rethrows as it is.
+					const refused = new NodeApiError(this.getNode(), errors[0] as unknown as JsonObject, {
 						itemIndex,
+						message,
 						description: errorDescription(rejection, hints),
+						httpCode: '200',
 					});
+					ENVELOPE_REFUSALS.add(refused);
+					throw refused;
 				}
 
 				// A write the API stored can come back with warnings; each is shown to the workflow
 				// author.
 				for (const message of warningMessages(response.warnings)) {
-					this.addExecutionHints({ message, type: 'warning', location: 'outputPane' });
+					addHint(this, message);
 				}
 
 				// Unwrap the envelope so downstream nodes receive the operation payload
@@ -749,6 +765,10 @@ export class Xmemory implements INodeType {
 					}
 				}
 			} catch (error) {
+				// The constructor returns a NodeApiError argument unchanged, so this rethrows the refusal as it is.
+				if (error instanceof NodeApiError && ENVELOPE_REFUSALS.has(error)) {
+					throw new NodeApiError(this.getNode(), error as unknown as JsonObject);
+				}
 				// Prefer the legible, structured xmemory message when the failure carries one.
 				const structuredErrors = extractXmemoryErrors(error);
 				const message =
@@ -780,8 +800,9 @@ export class Xmemory implements INodeType {
 					// legible message and the rejection are set on it before it is rethrown.
 					if (error instanceof NodeApiError) {
 						error.message = message;
+						// Beside the HTTP helper's own description, as on the path below.
 						if (description !== undefined) {
-							error.description = description;
+							error.description = error.description ? `${error.description}\n\n${description}` : description;
 						}
 						error.context.itemIndex = itemIndex;
 						throw new NodeApiError(this.getNode(), error as unknown as JsonObject);

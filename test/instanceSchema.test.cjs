@@ -156,6 +156,7 @@ test('XMD written as JSON that holds a lone surrogate is refused, a surrogate pa
 		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "default": "a\ud800b"}}}}, "relations": {}}',
 		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "default": "a\\ud800b"}}}}, "relations": {}}',
 		'{"objects": {"Tick\udc00et": {"fields": {"code": {"type": "str"}}}}, "relations": {}}',
+		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "enum": ["open", "a\\ud800b"]}}}}, "relations": {}}',
 	]) {
 		assert.equal(schemaRefusal('json', text), LONE_SURROGATE_REFUSAL, text);
 	}
@@ -167,4 +168,15 @@ test('XMD written as JSON that holds a lone surrogate is refused, a surrogate pa
 	assert.equal(schemaRefusal('yml', yaml), undefined);
 	const written = requestBody({ name: 'Tickets', instance_schema: body('json', pair).schema });
 	assert.ok(written.includes('"default": "a\ud83d\ude00b"'), written);
+});
+
+test('a pair written half escaped and half as the character reaches the API as that character', () => {
+	// The literal half goes as its escape, since UTF-8 would turn that half alone into U+FFFD.
+	for (const half of ['\\ud83d\ude00', '\ud83d\\ude00']) {
+		const text = `{"objects": {"Ticket": {"fields": {"code": {"type": "str", "default": "a${half}b"}}}}, "relations": {}}`;
+		assert.equal(schemaRefusal('json', text), undefined, text);
+		const written = requestBody({ name: 'Tickets', instance_schema: body('json', text).schema });
+		const sent = JSON.parse(Buffer.from(written, 'utf8').toString('utf8'));
+		assert.equal(sent.instance_schema.yml.value.objects.Ticket.fields.code.default, 'a\ud83d\ude00b');
+	}
 });

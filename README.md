@@ -32,7 +32,7 @@ When the xmemory accounts API rejects a call, the node turns the structured erro
 
 ### How a rejected write surfaces
 
-When the API rejects a write (code `VALIDATION_ERROR`), the node error shows the API's message and, when the API sends them, its `rejection` details. With **Continue On Fail**, the output item carries them as `rejection`. A warning that a stored write comes back with is shown as an execution hint.
+When the API rejects a write (code `VALIDATION_ERROR`), the node error shows the API's message and, when the API sends them, its `rejection` details. With **Continue On Fail**, the output item carries them as `rejection`. A warning that a stored write comes back with is shown as an execution hint, which n8n shows once the node's run completes: when a later item stops the node, the error carries that item's own hints only.
 
 If you enable workflow-level **Retry On Fail**, note that quota and trial errors are not transient and will keep failing until the underlying account state changes.
 
