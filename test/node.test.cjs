@@ -15,25 +15,33 @@ require.cache[isolatedVm] = standIn;
 
 const { NodeApiError } = require('n8n-workflow');
 const { Xmemory } = require('../dist/nodes/Xmemory/Xmemory.node.js');
-const { JSON_SCHEMA_DEPRECATION } = require('../dist/nodes/Xmemory/instanceSchema.js');
+const { JSON_SCHEMA_DEPRECATION, LONE_SURROGATE_REFUSAL } = require('../dist/nodes/Xmemory/instanceSchema.js');
 
 const NODE = { id: 'n1', name: 'Xmemory', type: 'n8n-nodes-xmemory.xmemory', typeVersion: 1, position: [0, 0], parameters: {} };
 // Example details only: the node passes on whatever object the API sends.
 const REJECTION = { summary: 'Example details.', items: [{ field: 'stage', note: 'example' }] };
 const REFUSED = { code: 'VALIDATION_ERROR', message: 'Rejected.', details: { rejection: REJECTION } };
 
-// A run of the node over `items` items: `params` are its parameters, `answer` what the transport does with each
-// request, given the request and its item's index.
+// A run of the node over `items` items: `params` are its parameters, or the function giving an item's parameters by its
+// index, and `answer` what the transport does with each request, given the request and its item's index. `hints` are
+// the hints' messages, in order; `added` the hint objects as the node gave them.
 async function run(params, answer, { continueOnFail = false, items = 1 } = {}) {
 	const requests = [];
 	const hints = [];
+	const added = [];
 	const ctx = {
 		getInputData: () => Array.from({ length: items }, () => ({ json: {} })),
-		getNodeParameter: (name, _item, fallback) => (name in params ? params[name] : fallback),
+		getNodeParameter: (name, item, fallback) => {
+			const given = typeof params === 'function' ? params(item) : params;
+			return name in given ? given[name] : fallback;
+		},
 		getCredentials: async () => ({ baseUrl: 'https://api.example.test/' }),
 		getNode: () => NODE,
 		continueOnFail: () => continueOnFail,
-		addExecutionHints: (...added) => hints.push(...added.map((hint) => hint.message)),
+		addExecutionHints: (...hinted) => {
+			added.push(...hinted);
+			hints.push(...hinted.map((hint) => hint.message));
+		},
 		helpers: {
 			httpRequestWithAuthentication: async function (_credentials, options) {
 				requests.push(options);
@@ -48,7 +56,7 @@ async function run(params, answer, { continueOnFail = false, items = 1 } = {}) {
 	} catch (error) {
 		thrown = error;
 	}
-	return { output, thrown, requests, hints };
+	return { output, thrown, requests, hints, added };
 }
 
 // The HTTP helper's own error for an HTTP 400 answer: a NodeApiError holding the answer's body.
@@ -129,7 +137,7 @@ for (const choice of ['fast', 'deep']) {
 }
 
 test("a stored write's warnings become hints, each in its order, beside the write's output", async () => {
-	const { hints, output, thrown } = await run(WRITE, () => ({
+	const { hints, added, output, thrown } = await run(WRITE, () => ({
 		items: [{ write_id: 'w1' }],
 		warnings: [
 			{ code: 'EXAMPLE_WARNING', message: 'A first note on the write.' },
@@ -137,6 +145,14 @@ test("a stored write's warnings become hints, each in its order, beside the writ
 		],
 	}));
 	assert.deepEqual(hints, ['A first note on the write.', 'A second note on the write.']);
+	// Shown as warnings in the output pane, where the workflow author reads the write's result.
+	assert.deepEqual(
+		added.map(({ type, location }) => ({ type, location })),
+		[
+			{ type: 'warning', location: 'outputPane' },
+			{ type: 'warning', location: 'outputPane' },
+		],
+	);
 	assert.equal(thrown, undefined);
 	assert.deepEqual(output, [[{ json: { write_id: 'w1' }, pairedItem: { item: 0 } }]]);
 });
@@ -158,7 +174,7 @@ test('Create Instance sends XMD written as JSON as the parsed object', async () 
 test('Create Instance sends each number of XMD written as JSON by its own token', async () => {
 	const text =
 		'{"objects": {"Gauge": {"fields": {"weight": {"type": "float", "default": 1.0}, ' +
-		'"serial": {"type": "int", "default": 9007199254740993}}, "primary_key": ["serial"]}}}';
+		'"serial": {"type": "int", "default": 9007199254740993}}, "primary_key": ["serial"]}}, "relations": {}}';
 	const { requests, thrown, output } = await run({ ...CREATE, schemaText: text }, () => ({ items: [{ id: 'inst-1' }] }));
 	assert.ok(requests[0].body.includes('"weight": {"type": "float", "default": 1.0}'), requests[0].body);
 	assert.ok(requests[0].body.includes('"default": 9007199254740993}'), requests[0].body);
@@ -173,6 +189,56 @@ test("Create Instance's deprecation hint reaches the error when the API refuses 
 	});
 	assert.equal(hints.length, 1);
 	assert.ok(thrown.description.includes(hints[0]), thrown.description);
+});
+
+test("Create Instance's deprecation hint reaches an HTTP error that carries no xmemory envelope", async () => {
+	// A gateway's 502, say: the HTTP helper's own error, whose diagnostics are kept beside the hint.
+	const legacy = JSON.stringify({ type: 'object', properties: { code: { type: 'string' } } });
+	let failed;
+	const { thrown, hints } = await run({ ...CREATE, schemaText: legacy }, () => {
+		failed = new NodeApiError(
+			NODE,
+			{ message: 'Bad Gateway', httpCode: '502' },
+			{ httpCode: '502', description: 'Upstream down.' },
+		);
+		throw failed;
+	});
+	assert.equal(hints.length, 1);
+	assert.equal(thrown, failed);
+	assert.equal(thrown.httpCode, '502');
+	assert.equal(thrown.description, `Upstream down.\n\n${hints[0]}`);
+});
+
+test('Create Instance refuses XMD written as JSON that holds a lone surrogate, before any request', async () => {
+	const text =
+		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "default": "a\\ud800b"}}}}, "relations": {}}';
+	const { thrown, requests } = await run({ ...CREATE, schemaText: text }, () => ({ items: [{ id: 'inst-1' }] }));
+	assert.equal(requests.length, 0);
+	assert.equal(thrown.message, LONE_SURROGATE_REFUSAL);
+	const { output } = await run({ ...CREATE, schemaText: text }, () => ({ items: [{ id: 'inst-1' }] }), {
+		continueOnFail: true,
+	});
+	assert.equal(output[0][0].json.error, LONE_SURROGATE_REFUSAL);
+});
+
+test("Continue On Fail gives each item its own hints: a failed YAML item none of an earlier one's", async () => {
+	const legacy = JSON.stringify({ type: 'object', properties: { code: { type: 'string' } } });
+	const { output } = await run(
+		(item) =>
+			item === 0
+				? { ...CREATE, schemaText: legacy }
+				: { ...CREATE, schemaFormat: 'yml', schemaText: 'objects: {}' },
+		(_options, index) => {
+			if (index === 0) {
+				return { items: [{ id: 'inst-1' }] };
+			}
+			throw refusedOverHttp({ errors: [{ code: 'INVALID_INPUT', message: 'The schema is not valid.' }] });
+		},
+		{ continueOnFail: true, items: 2 },
+	);
+	assert.equal(output[0][0].json.id, 'inst-1');
+	assert.equal(output[0][1].json.hints, undefined);
+	assert.equal(output[0][1].pairedItem.item, 1);
 });
 
 test("Create Instance's deprecation hint reaches the item Continue On Fail emits when the API refuses the schema", async () => {

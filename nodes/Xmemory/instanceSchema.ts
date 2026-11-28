@@ -51,13 +51,47 @@ export function xmdWrittenAsJson(text: string): IDataObject | undefined {
 	return hasOwn(document, 'xmd_version') || isXmdObjects(objects) || maps ? document : undefined;
 }
 
-// `text` with each lone UTF-16 surrogate written as a JSON escape. Valid JSON holds one only inside a string, where the
-// escape means the same, and a request's UTF-8 encoding would turn the character itself into U+FFFD.
-function escapeLoneSurrogates(text: string): string {
-	return text.replace(
-		/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
-		(unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
-	);
+// A lone UTF-16 surrogate: in Unicode mode a surrogate pair is one code point outside the class.
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
+
+// Why XMD written as JSON with a lone surrogate is refused before any request: xmemory cannot take one.
+export const LONE_SURROGATE_REFUSAL =
+	'The schema holds an unpaired UTF-16 surrogate in a name or a string, which xmemory cannot take, so nothing was ' +
+	'sent. Remove it, or write the whole character.';
+
+// Whether a parsed JSON value holds a lone surrogate in a name or a string, an escaped one in the text included, since
+// parsing decodes it. Walked with a stack of its own, so a deeply nested schema cannot exhaust the call stack.
+export function holdsLoneSurrogate(value: unknown): boolean {
+	const pending: unknown[] = [value];
+	while (pending.length > 0) {
+		const next = pending.pop();
+		if (typeof next === 'string') {
+			if (LONE_SURROGATE.test(next)) {
+				return true;
+			}
+		} else if (Array.isArray(next)) {
+			for (const item of next) {
+				pending.push(item);
+			}
+		} else if (isPlainObject(next)) {
+			for (const [name, member] of Object.entries(next)) {
+				if (LONE_SURROGATE.test(name)) {
+					return true;
+				}
+				pending.push(member);
+			}
+		}
+	}
+	return false;
+}
+
+// Why Create Instance refuses `text` before any request, or `undefined`: XMD written as JSON holding a lone surrogate.
+export function schemaRefusal(format: SchemaFormat, text: string): string | undefined {
+	if (format !== 'json') {
+		return undefined;
+	}
+	const xmd = xmdWrittenAsJson(text);
+	return xmd !== undefined && holdsLoneSurrogate(xmd) ? LONE_SURROGATE_REFUSAL : undefined;
 }
 
 // The text each object parsed from XMD written as JSON was read from, so that a request can carry the text itself
@@ -78,7 +112,7 @@ export function requestBody(body: IDataObject): string {
 	}
 	const rest: IDataObject = { ...body };
 	delete rest.instance_schema;
-	const written = `{"yml":{"value":${escapeLoneSurrogates(source.trim())}}}`;
+	const written = `{"yml":{"value":${source.trim()}}}`;
 	const head = JSON.stringify(rest);
 	return head === '{}' ? `{"instance_schema":${written}}` : `${head.slice(0, -1)},"instance_schema":${written}}`;
 }
