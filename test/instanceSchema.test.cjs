@@ -79,6 +79,7 @@ test('a JSON Schema using objects as an annotation of its own keeps json_schema 
 		},
 		{ objects: { ...XMD_OBJECTS, source: 'CRM' } },
 		{ objects: {}, relations: [] },
+		{ xmd_version: 'v1', type: 'object', objects: XMD_OBJECTS },
 	]) {
 		const text = JSON.stringify(document);
 		assert.deepEqual(
@@ -95,6 +96,7 @@ test('XMD signed by its xmd_version, an object type with fields or both its maps
 		{ xmd_version: 'v1', objects: {} },
 		{ objects: { ...XMD_OBJECTS, Queue: { description: 'Fields to come.' } } },
 		{ title: 'Bootstrap', objects: {}, relations: {} },
+		{ objects: { Queue: { description: 'Fields to come.' } }, relations: {} },
 	]) {
 		assert.deepEqual(body('json', JSON.stringify(document)), { schema: { yml: { value: document } }, warnings: [] });
 	}
@@ -157,6 +159,9 @@ test('XMD written as JSON that holds a lone surrogate is refused, a surrogate pa
 		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "default": "a\\ud800b"}}}}, "relations": {}}',
 		'{"objects": {"Tick\udc00et": {"fields": {"code": {"type": "str"}}}}, "relations": {}}',
 		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "enum": ["open", "a\\ud800b"]}}}}, "relations": {}}',
+		// A member whose name a later duplicate hides from the parsed value is still in the text that is sent.
+		'{"title": "\\ud800", "title": "Valid", "objects": {"Ticket": {"fields": {"code": {"type": "str"}}}}, "relations": {}}',
+		'{"objects": {"Ticket": {"fields": {"code": {"type": "str", "default": "\\ud800", "default": "open"}}}}, "relations": {}}',
 	]) {
 		assert.equal(schemaRefusal('json', text), LONE_SURROGATE_REFUSAL, text);
 	}

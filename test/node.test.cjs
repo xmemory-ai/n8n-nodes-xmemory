@@ -132,6 +132,33 @@ test('Continue On Fail keeps the rejection of a write refused over HTTP', async 
 	assert.deepEqual(output[0][0].json.rejection, REJECTION);
 });
 
+// A refused first write does not end the run under Continue On Fail: the second write is still sent, and each output
+// item keeps its own index.
+for (const [how, refuse] of [
+	['over HTTP', () => {
+		throw refusedOverHttp({ errors: [REFUSED] });
+	}],
+	['inside a 200 envelope', () => ({ errors: [REFUSED] })],
+]) {
+	test(`Continue On Fail sends the next write after one refused ${how}, each output in its item's place`, async () => {
+		const { output, requests } = await run(
+			(item) => ({ ...WRITE, text: item === 0 ? 'A refused gadget.' : 'A teal gadget.' }),
+			(_options, index) => (index === 0 ? refuse() : { items: [{ write_id: 'w2' }] }),
+			{ continueOnFail: true, items: 2 },
+		);
+		assert.deepEqual(
+			requests.map((request) => request.body.text),
+			['A refused gadget.', 'A teal gadget.'],
+		);
+		const [[refused, stored]] = output;
+		assert.equal(refused.json.status, 'error');
+		assert.deepEqual(refused.json.rejection, REJECTION);
+		assert.equal(refused.pairedItem.item, 0);
+		assert.equal(stored.json.write_id, 'w2');
+		assert.equal(stored.pairedItem.item, 1);
+	});
+}
+
 for (const choice of ['fast', 'deep']) {
 	test(`a write whose saved Extraction Logic is ${choice} sends deep extraction`, async () => {
 		const { requests, thrown, output } = await run({ ...WRITE, extractionLogic: choice }, () => ({
@@ -323,6 +350,17 @@ test("a refusal from another n8n-workflow copy keeps the helper's description be
 		throw new ForeignApiError('The helper said that.');
 	});
 	assert.equal(plain.thrown.description, `The helper said that.\n\n${plain.hints[0]}`);
+});
+
+test('Create Instance sends a Schema Format an expression resolves to yaml as YAML, with no hint', async () => {
+	// The property's options are not checked when an expression sets it, so `yaml` reaches the node as written.
+	const yaml = 'objects:\n  Ticket:\n    fields:\n      code: {type: str}\nrelations: {}\n';
+	const { requests, added, thrown } = await run({ ...CREATE, schemaFormat: 'yaml', schemaText: yaml }, () => ({
+		items: [{ id: 'inst-1' }],
+	}));
+	assert.equal(thrown, undefined);
+	assert.deepEqual(JSON.parse(requests[0].body).instance_schema, { yml: { value: yaml } });
+	assert.deepEqual(added, []);
 });
 
 test('Create Instance sends a legacy JSON Schema and a YAML schema as given, and its hint to the output pane', async () => {

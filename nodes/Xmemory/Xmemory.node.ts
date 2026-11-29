@@ -89,9 +89,6 @@ function formatXmemoryError(error: XmemoryApiError | undefined, operation?: Xmem
 	}
 }
 
-// The HTTP helper throws on 4xx/5xx, and depending on the n8n version the parsed
-// xmemory envelope can land in a few different places on the thrown error. Probe the
-// known locations and return the structured errors if one carries a `code`.
 /**
  * `description` after the HTTP helper's own: an error from another installed copy of n8n-workflow is no
  * `NodeApiError` here, so `instanceof` misses it, but it carries its description as a string all the same.
@@ -105,6 +102,9 @@ function besideHelpers(error: unknown, description: string | undefined): string 
 	return description === undefined ? own : `${own}\n\n${description}`;
 }
 
+// The HTTP helper throws on 4xx/5xx, and depending on the n8n version the parsed
+// xmemory envelope can land in a few different places on the thrown error. Probe the
+// known locations and return the structured errors if one carries a `code`.
 function extractXmemoryErrors(error: unknown): XmemoryApiError[] | undefined {
 	if (typeof error !== 'object' || error === null) {
 		return undefined;
