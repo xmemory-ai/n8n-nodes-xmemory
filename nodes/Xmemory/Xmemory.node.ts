@@ -92,6 +92,19 @@ function formatXmemoryError(error: XmemoryApiError | undefined, operation?: Xmem
 // The HTTP helper throws on 4xx/5xx, and depending on the n8n version the parsed
 // xmemory envelope can land in a few different places on the thrown error. Probe the
 // known locations and return the structured errors if one carries a `code`.
+/**
+ * `description` after the HTTP helper's own: an error from another installed copy of n8n-workflow is no
+ * `NodeApiError` here, so `instanceof` misses it, but it carries its description as a string all the same.
+ */
+function besideHelpers(error: unknown, description: string | undefined): string | undefined {
+	const own =
+		typeof error === 'object' && error !== null ? (error as { description?: unknown }).description : undefined;
+	if (typeof own !== 'string' || own === '') {
+		return description;
+	}
+	return description === undefined ? own : `${own}\n\n${description}`;
+}
+
 function extractXmemoryErrors(error: unknown): XmemoryApiError[] | undefined {
 	if (typeof error !== 'object' || error === null) {
 		return undefined;
@@ -807,7 +820,11 @@ export class Xmemory implements INodeType {
 						error.context.itemIndex = itemIndex;
 						throw new NodeApiError(this.getNode(), error as unknown as JsonObject);
 					}
-					throw new NodeApiError(this.getNode(), error as JsonObject, { itemIndex, message, description });
+					throw new NodeApiError(this.getNode(), error as JsonObject, {
+						itemIndex,
+						message,
+						description: besideHelpers(error, description),
+					});
 				}
 
 				// Any other failure keeps the request's hints in its description, after the HTTP helper's own.
@@ -821,7 +838,7 @@ export class Xmemory implements INodeType {
 				}
 				throw new NodeApiError(this.getNode(), error as JsonObject, {
 					itemIndex,
-					...(hinted !== undefined ? { description: hinted } : {}),
+					...(hinted !== undefined ? { description: besideHelpers(error, hinted) } : {}),
 				});
 			}
 		}
