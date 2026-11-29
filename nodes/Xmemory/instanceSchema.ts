@@ -29,7 +29,8 @@ function isXmdObjects(objects: unknown): boolean {
 
 // XMD written as JSON: the text parses as a JSON object whose every key is one an XMD schema has, with an own
 // `xmd_version` key, `objects` shaped as XMD's object types, or both `objects` and `relations` as maps, every value of
-// `objects` a map. It is returned parsed, so it can be sent as the object it is.
+// `objects` a map. It is returned parsed, which routes it and finds its source text; `requestBody` sends that text,
+// which keeps each number's own token.
 export function xmdWrittenAsJson(text: string): IDataObject | undefined {
 	let parsed: unknown;
 	try {
@@ -54,7 +55,7 @@ export function xmdWrittenAsJson(text: string): IDataObject | undefined {
 // A lone UTF-16 surrogate: in Unicode mode a surrogate pair is one code point outside the class.
 const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
 
-// `text` with each lone UTF-16 code unit written as its JSON escape. The decoded values hold none (`schemaRefusal`
+// `text` with each lone UTF-16 code unit written as its JSON escape. The text's strings hold none (`schemaRefusal`
 // refused them), so a lone unit here is the literal half of a pair whose other half the text escapes; a request's
 // UTF-8 would turn that half into U+FFFD, and its escape keeps the pair. Valid JSON holds one only inside a string, so
 // no number token changes.
@@ -67,27 +68,17 @@ export const LONE_SURROGATE_REFUSAL =
 	'The schema holds an unpaired UTF-16 surrogate in a name or a string, which xmemory cannot take, so nothing was ' +
 	'sent. Remove it, or write the whole character.';
 
-// Whether a parsed JSON value holds a lone surrogate in a name or a string, an escaped one in the text included, since
-// parsing decodes it. Walked with a stack of its own, so a deeply nested schema cannot exhaust the call stack.
-export function holdsLoneSurrogate(value: unknown): boolean {
-	const pending: unknown[] = [value];
-	while (pending.length > 0) {
-		const next = pending.pop();
-		if (typeof next === 'string') {
-			if (LONE_SURROGATE.test(next)) {
-				return true;
-			}
-		} else if (Array.isArray(next)) {
-			for (const item of next) {
-				pending.push(item);
-			}
-		} else if (isPlainObject(next)) {
-			for (const [name, member] of Object.entries(next)) {
-				if (LONE_SURROGATE.test(name)) {
-					return true;
-				}
-				pending.push(member);
-			}
+// A JSON string token: valid JSON writes `"` and `\\` inside a string only escaped.
+const STRING_TOKEN = /"(?:[^"\\]|\\.)*"/gu;
+
+// Whether valid JSON `text` holds a lone surrogate in a name or a string as the text writes it, escaped or as the
+// character. Each string token is decoded on its own, so a member whose name a later duplicate hides from the parsed
+// value is checked too, since the text is what is sent; a pair written half escaped and half as the character decodes
+// whole.
+export function holdsLoneSurrogate(text: string): boolean {
+	for (const token of text.match(STRING_TOKEN) ?? []) {
+		if (LONE_SURROGATE.test(JSON.parse(token) as string)) {
+			return true;
 		}
 	}
 	return false;
@@ -99,7 +90,7 @@ export function schemaRefusal(format: SchemaFormat, text: string): string | unde
 		return undefined;
 	}
 	const xmd = xmdWrittenAsJson(text);
-	return xmd !== undefined && holdsLoneSurrogate(xmd) ? LONE_SURROGATE_REFUSAL : undefined;
+	return xmd !== undefined && holdsLoneSurrogate(text) ? LONE_SURROGATE_REFUSAL : undefined;
 }
 
 // The text each object parsed from XMD written as JSON was read from, so that a request can carry the text itself
@@ -125,16 +116,17 @@ export function requestBody(body: IDataObject): string {
 	return head === '{}' ? `{"instance_schema":${written}}` : `${head.slice(0, -1)},"instance_schema":${written}}`;
 }
 
-// The `instance_schema` body for a new instance. YAML goes as `yml` text. Under the JSON format, XMD
-// written as JSON goes as `yml` too, as the parsed object, so every value reaches the schema as JSON gave
-// it; any other text (a JSON Schema, or text that does not parse) keeps the `json_schema` route as
-// before, and `warn` is called once with the deprecation notice for the workflow author.
+// The `instance_schema` body for a new instance. Any format but JSON goes as `yml` text, as before, a format an
+// expression resolves to `yaml` included. Under the JSON format, XMD written as JSON goes as `yml` too: the parsed
+// object stands for its source text, which `requestBody` splices into the request, so every value reaches the schema
+// as JSON gave it, each number by its own token; any other text (a JSON Schema, or text that does not parse) keeps the
+// `json_schema` route as before, and `warn` is called once with the deprecation notice for the workflow author.
 export function instanceSchemaBody(
 	format: SchemaFormat,
 	text: string,
 	warn: (message: string) => void,
 ): IDataObject {
-	if (format === 'yml') {
+	if (format !== 'json') {
 		return { yml: { value: text } };
 	}
 	const xmd = xmdWrittenAsJson(text);
