@@ -299,6 +299,32 @@ test("a structured refusal of a legacy schema keeps the HTTP helper's descriptio
 	assert.equal(thrown.description, `The helper said this.\n\n${hints[0]}`);
 });
 
+// An HTTP error thrown by another installed copy of n8n-workflow: no NodeApiError of this node's own.
+class ForeignApiError extends Error {
+	constructor(description, data) {
+		super('Request failed with status code 422');
+		this.name = 'NodeApiError';
+		this.httpCode = '422';
+		this.description = description;
+		this.context = data === undefined ? {} : { data };
+	}
+}
+
+test("a refusal from another n8n-workflow copy keeps the helper's description beside the hint, structured or not", async () => {
+	const legacy = JSON.stringify({ type: 'object', properties: { code: { type: 'string' } } });
+	const structured = await run({ ...CREATE, schemaText: legacy }, () => {
+		throw new ForeignApiError('The helper said this.', {
+			errors: [{ code: 'INVALID_INPUT', message: 'The schema is not valid.' }],
+		});
+	});
+	assert.ok(!(structured.thrown instanceof ForeignApiError) && structured.thrown instanceof NodeApiError);
+	assert.equal(structured.thrown.description, `The helper said this.\n\n${structured.hints[0]}`);
+	const plain = await run({ ...CREATE, schemaText: legacy }, () => {
+		throw new ForeignApiError('The helper said that.');
+	});
+	assert.equal(plain.thrown.description, `The helper said that.\n\n${plain.hints[0]}`);
+});
+
 test('Create Instance sends a legacy JSON Schema and a YAML schema as given, and its hint to the output pane', async () => {
 	const legacy = JSON.stringify({ type: 'object', properties: { code: { type: 'string' } } });
 	const asJson = await run({ ...CREATE, schemaText: legacy }, () => ({ items: [{ id: 'inst-1' }] }));
