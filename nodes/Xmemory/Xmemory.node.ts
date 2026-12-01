@@ -469,7 +469,8 @@ const writeFields: INodeProperties[] = [
 		},
 		default: '',
 		required: true,
-		description: 'Text content to extract and write into memory',
+		description:
+			'Text content to extract and write into memory. If you run your own xmemory API, use a release from 30 November 2026 or later; an older one uses its own default extraction.',
 		displayOptions: {
 			show: {
 				operation: ['write'],
