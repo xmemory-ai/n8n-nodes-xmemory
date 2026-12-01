@@ -16,7 +16,6 @@ import {
 
 import { instanceSchemaBody, requestBody, schemaRefusal, type SchemaFormat } from './instanceSchema';
 import { rejectionDetails, warningMessages } from './rejection';
-import { extractionLogicField } from './writeBody';
 
 type XmemoryCredentials = {
 	baseUrl: string;
@@ -253,7 +252,6 @@ function buildWriteBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject 
 
 	const body: IDataObject = {
 		text,
-		...extractionLogicField(),
 	};
 
 	if (traceId.trim() !== '') {
@@ -478,24 +476,12 @@ const writeFields: INodeProperties[] = [
 			},
 		},
 	},
+	// Kept, never shown and never read, so a write saved with it keeps its saved value; n8n would drop it otherwise.
 	{
 		displayName: 'Extraction Logic',
 		name: 'extractionLogic',
-		type: 'options',
-		default: 'fast',
-		description:
-			'Writes use deep extraction, whichever choice is saved. The option is kept so existing workflows keep working; Fast has no effect.',
-		options: [
-			{
-				name: 'Deep',
-				value: 'deep',
-			},
-			{
-				name: 'Fast',
-				value: 'fast',
-				description: 'Has no effect: the write uses deep extraction',
-			},
-		],
+		type: 'hidden',
+		default: '',
 		displayOptions: {
 			show: {
 				operation: ['write'],

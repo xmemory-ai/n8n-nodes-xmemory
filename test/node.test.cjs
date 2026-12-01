@@ -13,7 +13,7 @@ standIn.loaded = true;
 standIn.exports = {};
 require.cache[isolatedVm] = standIn;
 
-const { NodeApiError } = require('n8n-workflow');
+const { NodeApiError, NodeHelpers } = require('n8n-workflow');
 const { Xmemory } = require('../dist/nodes/Xmemory/Xmemory.node.js');
 const { JSON_SCHEMA_DEPRECATION, LONE_SURROGATE_REFUSAL } = require('../dist/nodes/Xmemory/instanceSchema.js');
 
@@ -159,18 +159,53 @@ for (const [how, refuse] of [
 	});
 }
 
+// A write saved while the node showed Extraction Logic keeps the parameter's value, which n8n drops for a parameter
+// the node no longer declares, and the write sends the text alone.
 for (const choice of ['fast', 'deep']) {
-	test(`a write whose saved Extraction Logic is ${choice} sends deep extraction`, async () => {
+	test(`a write saved with Extraction Logic ${choice} keeps its saved value`, () => {
+		const { description } = new Xmemory();
+		const saved = { operation: 'write', instanceId: 'i1', text: 'A teal gadget.', extractionLogic: choice };
+		const loaded = NodeHelpers.getNodeParameters(
+			description.properties,
+			saved,
+			false,
+			false,
+			{ ...NODE, parameters: saved },
+			description,
+		);
+		assert.equal(loaded.extractionLogic, choice);
+	});
+
+	test(`a write whose saved Extraction Logic is ${choice} sends no extraction setting`, async () => {
 		const { requests, thrown, output } = await run({ ...WRITE, extractionLogic: choice }, () => ({
 			items: [{ write_id: 'w1' }],
 		}));
 		assert.equal(requests.length, 1);
-		assert.equal(requests[0].body.extraction_logic, 'deep');
+		assert.deepEqual(requests[0].body, { text: 'A teal gadget.' });
 		// The write succeeds: nothing thrown once its request is sent, and its id in the output.
 		assert.equal(thrown, undefined);
 		assert.equal(output[0][0].json.write_id, 'w1');
 	});
 }
+
+test('Extraction Logic is not shown', () => {
+	const shown = new Xmemory().description.properties.filter((property) => property.name === 'extractionLogic');
+	assert.deepEqual(shown.map((property) => property.type), ['hidden']);
+});
+
+test('Extraction Logic belongs to Write alone, as it did when it was shown', () => {
+	const { description } = new Xmemory();
+	const saved = { operation: 'read', instanceId: 'i1', query: 'What is teal?', extractionLogic: 'deep' };
+	const loaded = NodeHelpers.getNodeParameters(
+		description.properties,
+		saved,
+		false,
+		false,
+		{ ...NODE, parameters: saved },
+		description,
+	);
+	assert.ok(!('extractionLogic' in loaded), 'a read kept an Extraction Logic value');
+});
 
 test("a stored write's warnings become hints, each in its order, beside the write's output", async () => {
 	const { hints, added, output, thrown } = await run(WRITE, () => ({
