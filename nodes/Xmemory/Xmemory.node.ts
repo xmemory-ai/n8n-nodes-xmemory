@@ -590,7 +590,7 @@ const createInstanceFields: INodeProperties[] = [
 		default: '',
 		required: true,
 		description:
-			'XMD schema content in the selected format. Xmemory requires a valid schema to create an instance, with a primary_key on every object.',
+			'XMD schema in the selected format. Set a primary_key on every object.',
 		displayOptions: {
 			show: {
 				operation: ['create_instance'],
