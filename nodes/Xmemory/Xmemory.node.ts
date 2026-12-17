@@ -268,9 +268,8 @@ function buildWriteBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject 
 	for (const [parameter, key] of WRITE_READING_OPTIONS) {
 		// An expression that resolves to nothing (an item without the field) sends no value, never "null" or "undefined".
 		const raw = ctx.getNodeParameter(parameter, itemIndex, '');
-		// Time Zone comes before Reference Date, so a date object's day is taken in the zone this write names.
-		const given = parameter === 'referenceDate' ? referenceDay(raw, String(body.timezone ?? '')) : raw;
-		const value = given == null ? '' : String(given).trim();
+		const value =
+			parameter === 'referenceDate' ? referenceDay(ctx, raw, itemIndex) : raw == null ? '' : String(raw).trim();
 		if (value !== '') {
 			body[key] = value;
 		}
@@ -279,44 +278,29 @@ function buildWriteBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject 
 	return body;
 }
 
-// A Reference Date an expression gives as a date object, such as `{{ $now }}`, is sent as its day (YYYY-MM-DD), never
-// as a timestamp: its day in the write's Time Zone, else a Luxon DateTime's in its own zone and a JS Date's in UTC, as
-// the API dates a write that gives none. An invalid one, and any other value, is sent as it reads, for the API to check.
-function referenceDay(raw: unknown, timeZone: string): unknown {
-	if (raw === null || typeof raw !== 'object') {
-		return raw;
+const REFERENCE_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+// A Reference Date is sent only as a day written YYYY-MM-DD, as given (the API checks it is a real day); empty, it sends
+// nothing. Any other value stops the item: a date object, such as `{{ $now }}` gives, because the node cannot be sure
+// which day an instant falls on under xmemory's time-zone rules, and a number or a list because it is no day at all.
+function referenceDay(ctx: IExecuteFunctions, raw: unknown, itemIndex: number): string {
+	const day = raw == null ? '' : typeof raw === 'string' ? raw.trim() : undefined;
+	if (day === '' || (day !== undefined && REFERENCE_DAY.test(day))) {
+		return day;
 	}
-	const luxon = raw as { toISODate?: unknown; setZone?: unknown };
-	if (typeof luxon.toISODate === 'function') {
-		const zoned = timeZone !== '' && typeof luxon.setZone === 'function' ? luxon.setZone(timeZone) : raw;
-		// A zone Luxon does not know gives an invalid DateTime: the day in its own zone, and the API refuses the zone.
-		const dated = (zoned as { isValid?: unknown }).isValid === false ? raw : zoned;
-		const day: unknown = (dated as { toISODate: () => unknown }).toISODate();
-		return typeof day === 'string' ? day : String(raw);
-	}
-	// Tested by its tag, not instanceof, as an expression's Date may come from another realm.
-	if (Object.prototype.toString.call(raw) !== '[object Date]') {
-		return raw;
-	}
-	const instant = raw as Date;
-	if (Number.isNaN(instant.getTime())) {
-		return String(instant);
-	}
-	if (timeZone !== '') {
-		try {
-			const parts = new Intl.DateTimeFormat('en-US', {
-				timeZone,
-				year: 'numeric',
-				month: '2-digit',
-				day: '2-digit',
-			}).formatToParts(instant);
-			const part = (type: string) => parts.find((each) => each.type === type)?.value ?? '';
-			return `${part('year').padStart(4, '0')}-${part('month')}-${part('day')}`;
-		} catch {
-			// A zone this host does not know: the day in UTC, and the API refuses the write for the zone.
-		}
-	}
-	return instant.toISOString().slice(0, 10);
+	const given =
+		day !== undefined
+			? JSON.stringify(day)
+			: typeof raw === 'object'
+				? Array.isArray(raw)
+					? 'a list'
+					: 'a date or other object'
+				: `the ${typeof raw} ${String(raw)}`;
+	throw new NodeOperationError(
+		ctx.getNode(),
+		`Reference Date must be a day written YYYY-MM-DD, such as 2026-03-04 or {{ $now.toISODate() }}, not ${given}. Leave it empty to date the write by the day it arrives.`,
+		{ itemIndex },
+	);
 }
 
 const operationProperty: INodeProperties = {
@@ -582,7 +566,7 @@ const writeFields: INodeProperties[] = [
 		default: '',
 		placeholder: 'e.g. 2026-03-04',
 		description:
-			'The date the text was written, YYYY-MM-DD. A date the text gives without a year, or counts from when it was written ("tomorrow", "next week"), is resolved from it, unless the text states its own date. An expression that gives a date, such as {{ $now }}, is sent as its day, in the Time Zone when one is given. Left empty, it is the day the write arrives, in the Time Zone when one is given, else in UTC.',
+			'The date the text was written, YYYY-MM-DD. A date the text gives without a year, or counts from when it was written ("tomorrow", "next week"), is resolved from it, unless the text states its own date. An expression gives it as text, such as {{ $now.toISODate() }} (today in the workflow\'s time zone); a date object, a number or a list stops the item with an error, since the node cannot be sure which day a date object falls on under xmemory\'s time-zone rules. Left empty, it is the day the write arrives, in the Time Zone when one is given, else in UTC.',
 		displayOptions: {
 			show: {
 				operation: ['write'],

@@ -227,42 +227,43 @@ test('each item of a write sends its own Locale, Time Zone and Reference Date, e
 	);
 });
 
-test('a Reference Date an expression gives as a date object is sent as its day', async () => {
-	// `{{ $now }}` gives a Luxon DateTime (n8n-workflow's own luxon), sent as the day it is in its own zone.
+test('a Reference Date is sent only as a day written YYYY-MM-DD, and anything else stops its item', async () => {
 	const { DateTime } = require('luxon');
+	const vm = require('node:vm');
 	const stored = () => ({ items: [{ write_id: 'w1' }] });
-	const tokyoNight = DateTime.fromISO('2026-03-04T23:30:00', { zone: 'Asia/Tokyo' });
-	const luxon = await run({ ...WRITE, referenceDate: tokyoNight }, stored);
-	assert.deepEqual(luxon.requests[0].body, { text: 'A teal gadget.', reference_date: '2026-03-04' });
-	// A JS Date is an instant: sent as its day in the write's Time Zone, else in UTC, as the API dates a write.
-	const instant = new Date('2026-03-04T23:30:00Z');
-	const utc = await run({ ...WRITE, referenceDate: instant }, stored);
-	const tokyo = await run({ ...WRITE, timeZone: 'Asia/Tokyo', referenceDate: instant }, stored);
-	assert.deepEqual(utc.requests[0].body, { text: 'A teal gadget.', reference_date: '2026-03-04' });
-	assert.deepEqual(tokyo.requests[0].body, {
-		text: 'A teal gadget.',
-		timezone: 'Asia/Tokyo',
-		reference_date: '2026-03-05',
-	});
-});
-
-test('a Luxon Reference Date is sent as its day in the Time Zone given, and an invalid one as it reads', async () => {
-	const { DateTime } = require('luxon');
-	const stored = () => ({ items: [{ write_id: 'w1' }] });
-	// 23:30 in London is 08:30 the next day in Tokyo: `{{ $now }}` gives the day an empty field would.
-	const londonNight = DateTime.fromISO('2026-03-04T23:30:00', { zone: 'Europe/London' });
-	const zoned = await run({ ...WRITE, timeZone: 'Asia/Tokyo', referenceDate: londonNight }, stored);
-	assert.deepEqual(zoned.requests[0].body, {
-		text: 'A teal gadget.',
-		timezone: 'Asia/Tokyo',
-		reference_date: '2026-03-05',
-	});
-	// A zone Luxon does not know keeps the day in the DateTime's own zone; the API refuses the zone.
-	const unknownZone = await run({ ...WRITE, timeZone: 'Mars/Olympus', referenceDate: londonNight }, stored);
-	assert.equal(unknownZone.requests[0].body.reference_date, '2026-03-04');
-	// An invalid DateTime is sent as it reads, for the API to refuse, never dropped.
-	const invalid = await run({ ...WRITE, referenceDate: DateTime.invalid('unparsable') }, stored);
-	assert.deepEqual(invalid.requests[0].body, { text: 'A teal gadget.', reference_date: 'Invalid DateTime' });
+	const spaced = await run({ ...WRITE, timeZone: 'Asia/Tokyo', referenceDate: ' 2026-03-04 ' }, stored);
+	assert.deepEqual(spaced.requests[0].body, { text: 'A teal gadget.', timezone: 'Asia/Tokyo', reference_date: '2026-03-04' });
+	// `{{ $now }}` gives a Luxon DateTime, and an expression may give a JS Date, from another realm too: the node cannot
+	// be sure which day either falls on under xmemory's time-zone rules, so neither is sent. Nor is a number, which the
+	// API would read as seconds since 1970, a list, or text of another shape.
+	const refused = [
+		[DateTime.fromISO('2026-03-04T23:30:00', { zone: 'Europe/London' }), 'a date or other object'],
+		[DateTime.invalid('unparsable'), 'a date or other object'],
+		[vm.runInNewContext('new Date("2026-03-04T23:30:00Z")'), 'a date or other object'],
+		[0, 'the number 0'],
+		[[], 'a list'],
+		['0', '"0"'],
+		['2026-3-4', '"2026-3-4"'],
+	];
+	for (const [referenceDate, given] of refused) {
+		const { thrown, requests } = await run({ ...WRITE, timeZone: 'America/Vancouver', referenceDate }, stored);
+		assert.equal(requests.length, 0);
+		assert.equal(
+			thrown.message,
+			`Reference Date must be a day written YYYY-MM-DD, such as 2026-03-04 or {{ $now.toISODate() }}, not ${given}. Leave it empty to date the write by the day it arrives.`,
+		);
+	}
+	// Continue On Fail gives the refused item its error, and the next item is written.
+	const perItem = [
+		{ ...WRITE, referenceDate: new Date('2026-03-04T23:30:00Z') },
+		{ ...WRITE, referenceDate: '2026-03-05' },
+	];
+	const { output, requests } = await run((item) => perItem[item], stored, { continueOnFail: true, items: 2 });
+	assert.match(output[0][0].json.error, /^Reference Date must be a day written YYYY-MM-DD/);
+	assert.deepEqual(
+		requests.map((request) => request.body),
+		[{ text: 'A teal gadget.', reference_date: '2026-03-05' }],
+	);
 });
 
 test('Locale, Time Zone and Reference Date load for Write and for no other operation', () => {
