@@ -188,6 +188,29 @@ for (const choice of ['fast', 'deep']) {
 	});
 }
 
+test('a write sends the Locale, Time Zone and Reference Date given, trimmed, and none left empty', async () => {
+	const given = { ...WRITE, locale: ' en-GB ', timeZone: 'Europe/London', referenceDate: '2026-03-04' };
+	const { requests, thrown } = await run(given, () => ({ items: [{ write_id: 'w1' }] }));
+	assert.equal(thrown, undefined);
+	assert.deepEqual(requests[0].body, {
+		text: 'A teal gadget.',
+		locale: 'en-GB',
+		timezone: 'Europe/London',
+		reference_date: '2026-03-04',
+	});
+
+	const stored = () => ({ items: [{ write_id: 'w1' }] });
+	const empty = await run({ ...WRITE, locale: '', timeZone: '  ', referenceDate: '' }, stored);
+	const saved = await run(WRITE, stored);
+	// What an expression gives on an item without the field it reads.
+	const undefinedGiven = await run({ ...WRITE, locale: undefined, timeZone: undefined, referenceDate: undefined }, stored);
+	const nullGiven = await run({ ...WRITE, locale: null, timeZone: null, referenceDate: null }, stored);
+	assert.deepEqual(empty.requests[0].body, { text: 'A teal gadget.' });
+	assert.deepEqual(saved.requests[0].body, { text: 'A teal gadget.' });
+	assert.deepEqual(undefinedGiven.requests[0].body, { text: 'A teal gadget.' });
+	assert.deepEqual(nullGiven.requests[0].body, { text: 'A teal gadget.' });
+});
+
 test('Extraction Logic is not shown', () => {
 	const shown = new Xmemory().description.properties.filter((property) => property.name === 'extractionLogic');
 	assert.deepEqual(shown.map((property) => property.type), ['hidden']);

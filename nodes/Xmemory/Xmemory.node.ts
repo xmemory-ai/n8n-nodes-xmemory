@@ -246,6 +246,13 @@ function buildReadBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject {
 	return body;
 }
 
+// Each optional Write field the text is read by, and its key in the write request; sent only when filled in.
+const WRITE_READING_OPTIONS: ReadonlyArray<[parameter: string, key: string]> = [
+	['locale', 'locale'],
+	['timeZone', 'timezone'],
+	['referenceDate', 'reference_date'],
+];
+
 function buildWriteBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject {
 	const text = ctx.getNodeParameter('text', itemIndex) as string;
 	const traceId = ctx.getNodeParameter('traceId', itemIndex) as string;
@@ -256,6 +263,15 @@ function buildWriteBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject 
 
 	if (traceId.trim() !== '') {
 		body.trace_id = traceId;
+	}
+
+	for (const [parameter, key] of WRITE_READING_OPTIONS) {
+		// An expression that resolves to nothing (an item without the field) sends no value, never "null" or "undefined".
+		const raw = ctx.getNodeParameter(parameter, itemIndex, '');
+		const value = raw == null ? '' : String(raw).trim();
+		if (value !== '') {
+			body[key] = value;
+		}
 	}
 
 	return body;
@@ -483,6 +499,48 @@ const writeFields: INodeProperties[] = [
 		name: 'extractionLogic',
 		type: 'hidden',
 		default: '',
+		displayOptions: {
+			show: {
+				operation: ['write'],
+			},
+		},
+	},
+	{
+		displayName: 'Locale',
+		name: 'locale',
+		type: 'string',
+		default: '',
+		placeholder: 'e.g. en-GB',
+		description:
+			'The locale the text was written in, a BCP 47 tag such as en-GB. It decides how this write reads an all-digit date (03/04/2026), the decimal mark, and a phone number written without its country. A bare language such as en is refused. Values already stored are never reread.',
+		displayOptions: {
+			show: {
+				operation: ['write'],
+			},
+		},
+	},
+	{
+		displayName: 'Time Zone',
+		name: 'timeZone',
+		type: 'string',
+		default: '',
+		placeholder: 'e.g. Europe/Paris',
+		description:
+			"The time zone the text's times are in, an IANA name such as Europe/Paris. Dates and times the text gives without a zone are read in it. Values already stored are never reread.",
+		displayOptions: {
+			show: {
+				operation: ['write'],
+			},
+		},
+	},
+	{
+		displayName: 'Reference Date',
+		name: 'referenceDate',
+		type: 'string',
+		default: '',
+		placeholder: 'e.g. 2026-03-04',
+		description:
+			'The date the text was written, YYYY-MM-DD. A date the text gives without a year, or counts from when it was written ("tomorrow", "next week"), is resolved from it, unless the text states its own date. Left empty, it is the day the write arrives, in the Time Zone when one is given, else in UTC.',
 		displayOptions: {
 			show: {
 				operation: ['write'],
