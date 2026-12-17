@@ -280,15 +280,19 @@ function buildWriteBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject 
 }
 
 // A Reference Date an expression gives as a date object, such as `{{ $now }}`, is sent as its day (YYYY-MM-DD), never
-// as a timestamp: a Luxon DateTime's in its own zone, a JS Date's in the write's Time Zone, else in UTC, as the API
-// dates a write that gives none. Any other value is sent as given, for the API to check.
+// as a timestamp: its day in the write's Time Zone, else a Luxon DateTime's in its own zone and a JS Date's in UTC, as
+// the API dates a write that gives none. An invalid one, and any other value, is sent as it reads, for the API to check.
 function referenceDay(raw: unknown, timeZone: string): unknown {
 	if (raw === null || typeof raw !== 'object') {
 		return raw;
 	}
-	const toISODate = (raw as { toISODate?: unknown }).toISODate;
-	if (typeof toISODate === 'function') {
-		return toISODate.call(raw);
+	const luxon = raw as { toISODate?: unknown; setZone?: unknown };
+	if (typeof luxon.toISODate === 'function') {
+		const zoned = timeZone !== '' && typeof luxon.setZone === 'function' ? luxon.setZone(timeZone) : raw;
+		// A zone Luxon does not know gives an invalid DateTime: the day in its own zone, and the API refuses the zone.
+		const dated = (zoned as { isValid?: unknown }).isValid === false ? raw : zoned;
+		const day: unknown = (dated as { toISODate: () => unknown }).toISODate();
+		return typeof day === 'string' ? day : String(raw);
 	}
 	// Tested by its tag, not instanceof, as an expression's Date may come from another realm.
 	if (Object.prototype.toString.call(raw) !== '[object Date]') {
@@ -578,7 +582,7 @@ const writeFields: INodeProperties[] = [
 		default: '',
 		placeholder: 'e.g. 2026-03-04',
 		description:
-			'The date the text was written, YYYY-MM-DD. A date the text gives without a year, or counts from when it was written ("tomorrow", "next week"), is resolved from it, unless the text states its own date. An expression that gives a date, such as {{ $now }}, is sent as its day. Left empty, it is the day the write arrives, in the Time Zone when one is given, else in UTC.',
+			'The date the text was written, YYYY-MM-DD. A date the text gives without a year, or counts from when it was written ("tomorrow", "next week"), is resolved from it, unless the text states its own date. An expression that gives a date, such as {{ $now }}, is sent as its day, in the Time Zone when one is given. Left empty, it is the day the write arrives, in the Time Zone when one is given, else in UTC.',
 		displayOptions: {
 			show: {
 				operation: ['write'],
