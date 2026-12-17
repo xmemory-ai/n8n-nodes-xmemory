@@ -4,8 +4,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('node:module');
 
-// n8n-workflow loads isolated-vm, a native module without a build for every Node a contributor runs, for its
-// expression sandbox. These runs evaluate no expression, so a stand-in keeps the tests runnable on any Node.
+// n8n-workflow loads isolated-vm, a native module without a build for every Node a contributor runs, for its opt-in
+// expression sandbox. These runs evaluate expressions only with n8n's default evaluator, which needs none, so a
+// stand-in keeps the tests runnable on any Node.
 const isolatedVm = require.resolve('isolated-vm');
 const standIn = new Module(isolatedVm);
 standIn.filename = isolatedVm;
@@ -13,7 +14,7 @@ standIn.loaded = true;
 standIn.exports = {};
 require.cache[isolatedVm] = standIn;
 
-const { NodeApiError, NodeHelpers } = require('n8n-workflow');
+const { NodeApiError, NodeHelpers, Workflow } = require('n8n-workflow');
 const { Xmemory } = require('../dist/nodes/Xmemory/Xmemory.node.js');
 const { JSON_SCHEMA_DEPRECATION, LONE_SURROGATE_REFUSAL } = require('../dist/nodes/Xmemory/instanceSchema.js');
 
@@ -23,9 +24,10 @@ const REJECTION = { summary: 'Example details.', items: [{ field: 'stage', note:
 const REFUSED = { code: 'VALIDATION_ERROR', message: 'Rejected.', details: { rejection: REJECTION } };
 
 // A run of the node over `items` items: `params` are its parameters, or the function giving an item's parameters by its
-// index, and `answer` what the transport does with each request, given the request and its item's index. `hints` are
-// the hints' messages, in order; `added` the hint objects as the node gave them.
-async function run(params, answer, { continueOnFail = false, items = 1, hinting = true } = {}) {
+// index, and `answer` what the transport does with each request, given the request and its item's index. `parameters`
+// are the node's parameters as the workflow stores them, an expression as its "=" text. `hints` are the hints'
+// messages, in order; `added` the hint objects as the node gave them.
+async function run(params, answer, { continueOnFail = false, items = 1, hinting = true, parameters = {} } = {}) {
 	const requests = [];
 	const hints = [];
 	const added = [];
@@ -36,7 +38,7 @@ async function run(params, answer, { continueOnFail = false, items = 1, hinting 
 			return name in given ? given[name] : fallback;
 		},
 		getCredentials: async () => ({ baseUrl: 'https://api.example.test/' }),
-		getNode: () => NODE,
+		getNode: () => ({ ...NODE, parameters }),
 		continueOnFail: () => continueOnFail,
 		// An older n8n host's context has no addExecutionHints (`hinting: false`).
 		...(hinting
@@ -76,6 +78,23 @@ function refusedOverHttp(body) {
 }
 
 const WRITE = { operation: 'write', instanceId: 'i1', text: 'A teal gadget.', extractionLogic: 'fast', traceId: '' };
+
+// What n8n's default expression evaluator gives for `expression` on an item whose JSON is `json`, in a workflow whose
+// time zone is New York.
+function evaluated(expression, json) {
+	const described = () => ({ description: { properties: [] } });
+	const nodeTypes = { getByName: described, getByNameAndVersion: described, getKnownTypes: () => ({}) };
+	const workflow = new Workflow({
+		id: 'w1',
+		name: 'Writes',
+		nodes: [NODE],
+		connections: {},
+		active: false,
+		nodeTypes,
+		settings: { timezone: 'America/New_York' },
+	});
+	return workflow.expression.getParameterValue(expression, null, 0, 0, NODE.name, [{ json }], 'manual', {});
+}
 
 test('a write refused over HTTP throws the legible message with the rejection, on the same error', async () => {
 	// The second item's write is refused: the error the node throws is the HTTP helper's own, of that item.
@@ -228,17 +247,17 @@ test('each item of a write sends its own Locale, Time Zone and Reference Date, e
 });
 
 test('a Reference Date is sent only as a day written YYYY-MM-DD, and anything else stops its item', async () => {
-	const { DateTime } = require('luxon');
 	const vm = require('node:vm');
 	const stored = () => ({ items: [{ write_id: 'w1' }] });
 	const spaced = await run({ ...WRITE, timeZone: 'Asia/Tokyo', referenceDate: ' 2026-03-04 ' }, stored);
 	assert.deepEqual(spaced.requests[0].body, { text: 'A teal gadget.', timezone: 'Asia/Tokyo', reference_date: '2026-03-04' });
 	// `{{ $now }}` gives a Luxon DateTime, and an expression may give a JS Date, from another realm too: the node cannot
 	// be sure which day either falls on under xmemory's time-zone rules, so neither is sent. Nor is a number, which the
-	// API would read as seconds since 1970, a list, or text of another shape.
+	// API would read as seconds since 1970, a list, or text of another shape. The DateTimes are n8n's own, built by its
+	// evaluator.
 	const refused = [
-		[DateTime.fromISO('2026-03-04T23:30:00', { zone: 'Europe/London' }), 'a date or other object'],
-		[DateTime.invalid('unparsable'), 'a date or other object'],
+		[evaluated("={{ DateTime.fromISO('2026-03-04T23:30:00', { zone: 'Europe/London' }) }}", {}), 'a date or other object'],
+		[evaluated("={{ DateTime.invalid('unparsable') }}", {}), 'a date or other object'],
 		[vm.runInNewContext('new Date("2026-03-04T23:30:00Z")'), 'a date or other object'],
 		[0, 'the number 0'],
 		[[], 'a list'],
@@ -264,6 +283,64 @@ test('a Reference Date is sent only as a day written YYYY-MM-DD, and anything el
 		requests.map((request) => request.body),
 		[{ text: 'A teal gadget.', reference_date: '2026-03-05' }],
 	);
+});
+
+test("a Reference Date expression that gives no day stops its item, read through n8n's evaluator, and an empty field or blank expression sends none", async () => {
+	const stored = () => ({ items: [{ write_id: 'w1' }] });
+	const converted = '={{ DateTime.fromISO($json.documentDate).toISODate() }}';
+	// A date the expression cannot read gives null, a field the item lacks gives undefined (as n8n's opt-in sandbox does
+	// for `{{ $now.toISODate() }}`), and an expression may give empty text: each would date the write by its arrival.
+	const lost = [
+		[converted, { documentDate: '2026-02-30' }],
+		['={{ $json.documentDate }}', {}],
+		["={{ '' }}", {}],
+	];
+	for (const [expression, json] of lost) {
+		const referenceDate = evaluated(expression, json);
+		const { thrown, requests } = await run({ ...WRITE, referenceDate }, stored, { parameters: { referenceDate: expression } });
+		assert.equal(requests.length, 0);
+		assert.equal(
+			thrown.message,
+			"Reference Date's expression gave no day for this item. Make it give a day written YYYY-MM-DD, such as 2026-03-04, or leave the field empty to date the write by the day it arrives.",
+		);
+	}
+	const day = evaluated(converted, { documentDate: '2026-02-28' });
+	const read = await run({ ...WRITE, referenceDate: day }, stored, { parameters: { referenceDate: converted } });
+	assert.deepEqual(read.requests[0].body, { text: 'A teal gadget.', reference_date: '2026-02-28' });
+	// A field left empty, or switched to Expression and left blank (stored as "=" alone, or with spaces), sends none.
+	for (const blank of ['', '=', '= ']) {
+		const referenceDate = blank === '' ? '' : evaluated(blank, {});
+		const empty = await run({ ...WRITE, referenceDate }, stored, { parameters: { referenceDate: blank } });
+		assert.equal(empty.thrown, undefined);
+		assert.deepEqual(empty.requests[0].body, { text: 'A teal gadget.' });
+	}
+});
+
+test('a Locale or Time Zone given as anything but text stops its item, never sent as other text or left out', async () => {
+	const stored = () => ({ items: [{ write_id: 'w1' }] });
+	const zones = '={{ $json.zones }}';
+	const refused = [
+		['timeZone', evaluated(zones, { zones: [] }), 'Time Zone must be text, such as Europe/Paris, not a list.'],
+		['timeZone', evaluated(zones, { zones: ['Asia/Tokyo'] }), 'Time Zone must be text, such as Europe/Paris, not a list.'],
+		['timeZone', 0, 'Time Zone must be text, such as Europe/Paris, not the number 0.'],
+		['locale', ['en-GB'], 'Locale must be text, such as en-GB, not a list.'],
+		['locale', { tag: 'en-GB' }, 'Locale must be text, such as en-GB, not an object.'],
+	];
+	for (const [field, value, message] of refused) {
+		const { thrown, requests } = await run({ ...WRITE, [field]: value }, stored);
+		assert.equal(requests.length, 0);
+		assert.equal(thrown.message, `${message} Leave it empty to send none.`);
+	}
+});
+
+test('a write option refused on a later item names that item, so n8n points at the item it came from', async () => {
+	const stored = () => ({ items: [{ write_id: 'w1' }] });
+	for (const refused of [{ referenceDate: 0 }, { locale: ['en-GB'] }, { timeZone: [] }]) {
+		const perItem = [WRITE, { ...WRITE, ...refused }];
+		const { thrown, requests } = await run((item) => perItem[item], stored, { items: 2 });
+		assert.equal(requests.length, 1);
+		assert.equal(thrown.context.itemIndex, 1);
+	}
 });
 
 test('Locale, Time Zone and Reference Date load for Write and for no other operation', () => {
