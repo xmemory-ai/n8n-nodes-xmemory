@@ -593,7 +593,7 @@ const writeFields: INodeProperties[] = [
 		default: '',
 		placeholder: 'e.g. Europe/Paris',
 		description:
-			"The time zone the text's times are in, an IANA name such as Europe/Paris. In fields whose schema declares a date-and-time or time format, times the text gives without a zone take it when the field and the schema give none. A write with no Reference Date is dated by the day it arrives in this zone. An expression must give text; a list or other value stops the item with an error. Values already stored are never reread.",
+			"The time zone the text's times are in, an IANA name such as Europe/Paris. In fields whose schema declares a date-and-time or time format, times the text gives without a zone take it when the field and the schema give none. A write with no Reference Date is dated by the day it arrives in this zone. An expression must give text; a list or other value stops the item with an error.",
 		displayOptions: {
 			show: {
 				operation: ['write'],
