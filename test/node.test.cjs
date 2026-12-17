@@ -341,6 +341,16 @@ test('a write option refused on a later item names that item, so n8n points at t
 		assert.equal(requests.length, 1);
 		assert.equal(thrown.context.itemIndex, 1);
 	}
+	// A Reference Date expression that gives the second item no day names that item too.
+	const expression = '={{ $json.documentDate }}';
+	const perItem = [
+		{ ...WRITE, referenceDate: evaluated(expression, { documentDate: '2026-03-04' }) },
+		{ ...WRITE, referenceDate: evaluated(expression, {}) },
+	];
+	const { thrown, requests } = await run((item) => perItem[item], stored, { items: 2, parameters: { referenceDate: expression } });
+	assert.equal(requests.length, 1);
+	assert.match(thrown.message, /^Reference Date's expression gave no day for this item\./);
+	assert.equal(thrown.context.itemIndex, 1);
 });
 
 test('Locale, Time Zone and Reference Date load for Write and for no other operation', () => {
