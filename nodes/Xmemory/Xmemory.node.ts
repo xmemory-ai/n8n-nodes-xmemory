@@ -268,13 +268,51 @@ function buildWriteBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject 
 	for (const [parameter, key] of WRITE_READING_OPTIONS) {
 		// An expression that resolves to nothing (an item without the field) sends no value, never "null" or "undefined".
 		const raw = ctx.getNodeParameter(parameter, itemIndex, '');
-		const value = raw == null ? '' : String(raw).trim();
+		// Time Zone comes before Reference Date, so a date object's day is taken in the zone this write names.
+		const given = parameter === 'referenceDate' ? referenceDay(raw, String(body.timezone ?? '')) : raw;
+		const value = given == null ? '' : String(given).trim();
 		if (value !== '') {
 			body[key] = value;
 		}
 	}
 
 	return body;
+}
+
+// A Reference Date an expression gives as a date object, such as `{{ $now }}`, is sent as its day (YYYY-MM-DD), never
+// as a timestamp: a Luxon DateTime's in its own zone, a JS Date's in the write's Time Zone, else in UTC, as the API
+// dates a write that gives none. Any other value is sent as given, for the API to check.
+function referenceDay(raw: unknown, timeZone: string): unknown {
+	if (raw === null || typeof raw !== 'object') {
+		return raw;
+	}
+	const toISODate = (raw as { toISODate?: unknown }).toISODate;
+	if (typeof toISODate === 'function') {
+		return toISODate.call(raw);
+	}
+	// Tested by its tag, not instanceof, as an expression's Date may come from another realm.
+	if (Object.prototype.toString.call(raw) !== '[object Date]') {
+		return raw;
+	}
+	const instant = raw as Date;
+	if (Number.isNaN(instant.getTime())) {
+		return String(instant);
+	}
+	if (timeZone !== '') {
+		try {
+			const parts = new Intl.DateTimeFormat('en-US', {
+				timeZone,
+				year: 'numeric',
+				month: '2-digit',
+				day: '2-digit',
+			}).formatToParts(instant);
+			const part = (type: string) => parts.find((each) => each.type === type)?.value ?? '';
+			return `${part('year').padStart(4, '0')}-${part('month')}-${part('day')}`;
+		} catch {
+			// A zone this host does not know: the day in UTC, and the API refuses the write for the zone.
+		}
+	}
+	return instant.toISOString().slice(0, 10);
 }
 
 const operationProperty: INodeProperties = {
@@ -512,7 +550,7 @@ const writeFields: INodeProperties[] = [
 		default: '',
 		placeholder: 'e.g. en-GB',
 		description:
-			'The locale the text was written in, a BCP 47 tag such as en-GB. In fields whose schema declares a format, it decides how this write reads an all-digit date (03/04/2026), unless the field declares the date order its description writes (DD/MM/YYYY), as well as the decimal mark and a phone number written without its country; a field with no format reads its values as before. A bare language such as en is refused. Values already stored are never reread.',
+			'The locale the text was written in, one of the tags xmemory takes, in any case: de-DE, en-AU, en-CA, en-GB, en-US, es-ES, fr-FR, it-IT, ja-JP, nl-NL, pt-BR, pt-PT or zh-CN. Any other tag, such as en-NZ, or a bare language such as en, is refused. In fields whose schema declares a format, it decides how this write reads an all-digit date (03/04/2026), unless the field declares the date order its description writes (DD/MM/YYYY), as well as the decimal mark and a phone number written without its country; a field with no format reads its values as before. Values already stored are never reread.',
 		displayOptions: {
 			show: {
 				operation: ['write'],
@@ -540,7 +578,7 @@ const writeFields: INodeProperties[] = [
 		default: '',
 		placeholder: 'e.g. 2026-03-04',
 		description:
-			'The date the text was written, YYYY-MM-DD. A date the text gives without a year, or counts from when it was written ("tomorrow", "next week"), is resolved from it, unless the text states its own date. Left empty, it is the day the write arrives, in the Time Zone when one is given, else in UTC.',
+			'The date the text was written, YYYY-MM-DD. A date the text gives without a year, or counts from when it was written ("tomorrow", "next week"), is resolved from it, unless the text states its own date. An expression that gives a date, such as {{ $now }}, is sent as its day. Left empty, it is the day the write arrives, in the Time Zone when one is given, else in UTC.',
 		displayOptions: {
 			show: {
 				operation: ['write'],

@@ -211,6 +211,67 @@ test('a write sends the Locale, Time Zone and Reference Date given, trimmed, and
 	assert.deepEqual(nullGiven.requests[0].body, { text: 'A teal gadget.' });
 });
 
+test('each item of a write sends its own Locale, Time Zone and Reference Date, each only when filled in', async () => {
+	const perItem = [
+		{ ...WRITE, text: 'First.', locale: 'en-GB', timeZone: '', referenceDate: '2026-03-04' },
+		{ ...WRITE, text: 'Second.', locale: '', timeZone: 'Asia/Tokyo' },
+	];
+	const { requests, thrown } = await run((item) => perItem[item], () => ({ items: [{ write_id: 'w1' }] }), { items: 2 });
+	assert.equal(thrown, undefined);
+	assert.deepEqual(
+		requests.map((request) => request.body),
+		[
+			{ text: 'First.', locale: 'en-GB', reference_date: '2026-03-04' },
+			{ text: 'Second.', timezone: 'Asia/Tokyo' },
+		],
+	);
+});
+
+test('a Reference Date an expression gives as a date object is sent as its day', async () => {
+	// `{{ $now }}` gives a Luxon DateTime (n8n-workflow's own luxon), sent as the day it is in its own zone.
+	const { DateTime } = require('luxon');
+	const stored = () => ({ items: [{ write_id: 'w1' }] });
+	const tokyoNight = DateTime.fromISO('2026-03-04T23:30:00', { zone: 'Asia/Tokyo' });
+	const luxon = await run({ ...WRITE, referenceDate: tokyoNight }, stored);
+	assert.deepEqual(luxon.requests[0].body, { text: 'A teal gadget.', reference_date: '2026-03-04' });
+	// A JS Date is an instant: sent as its day in the write's Time Zone, else in UTC, as the API dates a write.
+	const instant = new Date('2026-03-04T23:30:00Z');
+	const utc = await run({ ...WRITE, referenceDate: instant }, stored);
+	const tokyo = await run({ ...WRITE, timeZone: 'Asia/Tokyo', referenceDate: instant }, stored);
+	assert.deepEqual(utc.requests[0].body, { text: 'A teal gadget.', reference_date: '2026-03-04' });
+	assert.deepEqual(tokyo.requests[0].body, {
+		text: 'A teal gadget.',
+		timezone: 'Asia/Tokyo',
+		reference_date: '2026-03-05',
+	});
+});
+
+test('Locale, Time Zone and Reference Date load for Write and for no other operation', () => {
+	const { description } = new Xmemory();
+	const options = { locale: 'en-GB', timeZone: 'Europe/London', referenceDate: '2026-03-04' };
+	const loaded = (saved) =>
+		NodeHelpers.getNodeParameters(
+			description.properties,
+			saved,
+			false,
+			false,
+			{ ...NODE, parameters: saved },
+			description,
+		);
+	const write = loaded({ ...WRITE, ...options });
+	assert.deepEqual({ locale: write.locale, timeZone: write.timeZone, referenceDate: write.referenceDate }, options);
+	const others = [
+		{ operation: 'read', instanceId: 'i1', query: 'What is teal?' },
+		{ operation: 'create_instance', instanceName: 'Gadgets', schemaText: 'objects: {}' },
+	];
+	for (const other of others) {
+		const kept = loaded({ ...other, ...options });
+		for (const name of Object.keys(options)) {
+			assert.ok(!(name in kept), `${other.operation} kept ${name}`);
+		}
+	}
+});
+
 test('Extraction Logic is not shown', () => {
 	const shown = new Xmemory().description.properties.filter((property) => property.name === 'extractionLogic');
 	assert.deepEqual(shown.map((property) => property.type), ['hidden']);
