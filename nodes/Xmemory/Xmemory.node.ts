@@ -512,7 +512,7 @@ const writeFields: INodeProperties[] = [
 		default: '',
 		placeholder: 'e.g. en-GB',
 		description:
-			'The locale the text was written in, a BCP 47 tag such as en-GB. It decides how this write reads an all-digit date (03/04/2026), the decimal mark, and a phone number written without its country. A bare language such as en is refused. Values already stored are never reread.',
+			'The locale the text was written in, a BCP 47 tag such as en-GB. In fields whose schema declares a format, it decides how this write reads an all-digit date (03/04/2026), unless the field declares the date order its description writes (DD/MM/YYYY), as well as the decimal mark and a phone number written without its country; a field with no format reads its values as before. A bare language such as en is refused. Values already stored are never reread.',
 		displayOptions: {
 			show: {
 				operation: ['write'],
@@ -526,7 +526,7 @@ const writeFields: INodeProperties[] = [
 		default: '',
 		placeholder: 'e.g. Europe/Paris',
 		description:
-			"The time zone the text's times are in, an IANA name such as Europe/Paris. Dates and times the text gives without a zone are read in it. Values already stored are never reread.",
+			"The time zone the text's times are in, an IANA name such as Europe/Paris. In fields whose schema declares a date-and-time or time format, times the text gives without a zone are read in it; a field with no format reads its values as before. A write with no Reference Date is dated by the day it arrives in this zone. Values already stored are never reread.",
 		displayOptions: {
 			show: {
 				operation: ['write'],
