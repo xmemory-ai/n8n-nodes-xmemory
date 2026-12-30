@@ -246,6 +246,13 @@ function buildReadBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject {
 	return body;
 }
 
+// Each optional Write field the text is read by, and its key in the write request; sent only when filled in.
+const WRITE_READING_OPTIONS: ReadonlyArray<[parameter: string, key: string]> = [
+	['locale', 'locale'],
+	['timeZone', 'timezone'],
+	['referenceDate', 'reference_date'],
+];
+
 function buildWriteBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject {
 	const text = ctx.getNodeParameter('text', itemIndex) as string;
 	const traceId = ctx.getNodeParameter('traceId', itemIndex) as string;
@@ -258,7 +265,83 @@ function buildWriteBody(ctx: IExecuteFunctions, itemIndex: number): IDataObject 
 		body.trace_id = traceId;
 	}
 
+	for (const [parameter, key] of WRITE_READING_OPTIONS) {
+		const raw = ctx.getNodeParameter(parameter, itemIndex, '');
+		const value =
+			parameter === 'referenceDate' ? referenceDay(ctx, raw, itemIndex) : readingText(ctx, parameter, raw, itemIndex);
+		if (value !== '') {
+			body[key] = value;
+		}
+	}
+
 	return body;
+}
+
+// The name and an example of the Locale and Time Zone fields, for the error a value of another type gets.
+const READING_TEXT_FIELDS: Readonly<Record<string, [label: string, example: string]>> = {
+	locale: ['Locale', 'en-GB'],
+	timeZone: ['Time Zone', 'Europe/Paris'],
+};
+
+// A Locale or Time Zone is sent as the text it is, trimmed; empty, or an expression that resolves to nothing (an item
+// without the field), it sends nothing, never "null" or "undefined". Any other value, such as a list a lookup gives,
+// stops the item, so it is never sent as some other text or left out.
+function readingText(ctx: IExecuteFunctions, parameter: string, raw: unknown, itemIndex: number): string {
+	if (raw == null) {
+		return '';
+	}
+	if (typeof raw === 'string') {
+		return raw.trim();
+	}
+	const [label, example] = READING_TEXT_FIELDS[parameter];
+	throw new NodeOperationError(
+		ctx.getNode(),
+		`${label} must be text, such as ${example}, not ${described(raw, 'an object')}. Leave it empty to send none.`,
+		{ itemIndex },
+	);
+}
+
+function described(raw: unknown, object: string): string {
+	if (Array.isArray(raw)) {
+		return 'a list';
+	}
+	return typeof raw === 'object' ? object : `the ${typeof raw} ${String(raw)}`;
+}
+
+const REFERENCE_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+// A Reference Date is sent only as a day written YYYY-MM-DD, as given (the API checks it is a real day); a field left
+// empty sends nothing, and the write is dated by the day it arrives. Any other value stops the item: an expression that
+// gives no day, as one reading a missing field or a date it cannot read does, because the write would otherwise be
+// dated by the day it arrives without a word; a date object, such as `{{ $now }}` gives, because the node cannot be
+// sure which day an instant falls on under xmemory's time-zone rules; and a number or a list because it is no day.
+function referenceDay(ctx: IExecuteFunctions, raw: unknown, itemIndex: number): string {
+	const day = raw == null ? '' : typeof raw === 'string' ? raw.trim() : undefined;
+	if (day !== undefined && REFERENCE_DAY.test(day)) {
+		return day;
+	}
+	if (day === '') {
+		if (!isExpression(ctx.getNode().parameters.referenceDate)) {
+			return day;
+		}
+		throw new NodeOperationError(
+			ctx.getNode(),
+			"Reference Date's expression gave no day for this item. Make it give a day written YYYY-MM-DD, such as 2026-03-04, or leave the field empty to date the write by the day it arrives.",
+			{ itemIndex },
+		);
+	}
+	const given = day !== undefined ? JSON.stringify(day) : described(raw, 'a date or other object');
+	throw new NodeOperationError(
+		ctx.getNode(),
+		`Reference Date must be a day written YYYY-MM-DD, such as 2026-03-04 or {{ $now.toISODate() }}, not ${given}. Leave it empty to date the write by the day it arrives.`,
+		{ itemIndex },
+	);
+}
+
+// n8n keeps a field set by an expression as its text with a leading "=", as in "={{ $now.toISODate() }}". A field
+// switched to Expression and left blank is kept as "=" alone (or with spaces): it is empty, not an expression.
+function isExpression(value: unknown): boolean {
+	return typeof value === 'string' && value.startsWith('=') && value.slice(1).trim() !== '';
 }
 
 const operationProperty: INodeProperties = {
@@ -470,7 +553,7 @@ const writeFields: INodeProperties[] = [
 		default: '',
 		required: true,
 		description:
-			'Text content to extract and write into memory. If you run your own xmemory API, use a release from 30 November 2026 or later; an older one uses its own default extraction.',
+			'Text content to extract and write into memory. If you run your own xmemory API, use a release from 30 November 2026 or later.',
 		displayOptions: {
 			show: {
 				operation: ['write'],
@@ -483,6 +566,48 @@ const writeFields: INodeProperties[] = [
 		name: 'extractionLogic',
 		type: 'hidden',
 		default: '',
+		displayOptions: {
+			show: {
+				operation: ['write'],
+			},
+		},
+	},
+	{
+		displayName: 'Locale',
+		name: 'locale',
+		type: 'string',
+		default: '',
+		placeholder: 'e.g. en-GB',
+		description:
+			'The locale the text was written in, one of the tags xmemory takes, in any case: de-DE, en-AU, en-CA, en-GB, en-US, es-ES, fr-FR, it-IT, ja-JP, nl-NL, pt-BR, pt-PT or zh-CN. Any other tag, such as en-NZ, or a bare language such as en, is refused. The schema decides how the text is read: a field\'s format first, then a date order its description writes (DD/MM/YYYY), then the schema\'s locale. The Locale fills in only what they leave open, in fields whose schema declares a format: an all-digit date\'s order (03/04/2026), the decimal mark and a phone number written without its country. So a field whose description writes DD/MM/YYYY reads 03/04/2026 as 3 April under en-US. An expression must give text; a list or other value stops the item with an error. Values already stored are never reread.',
+		displayOptions: {
+			show: {
+				operation: ['write'],
+			},
+		},
+	},
+	{
+		displayName: 'Time Zone',
+		name: 'timeZone',
+		type: 'string',
+		default: '',
+		placeholder: 'e.g. Europe/Paris',
+		description:
+			"The time zone the text's times are in, an IANA name such as Europe/Paris. In fields whose schema declares a date-and-time or time format, times the text gives without a zone take it when the field and the schema give none. A write with no Reference Date is dated by the day it arrives in this zone. An expression must give text; a list or other value stops the item with an error.",
+		displayOptions: {
+			show: {
+				operation: ['write'],
+			},
+		},
+	},
+	{
+		displayName: 'Reference Date',
+		name: 'referenceDate',
+		type: 'string',
+		default: '',
+		placeholder: 'e.g. 2026-03-04',
+		description:
+			'The date the text was written, YYYY-MM-DD. A date the text gives without a year, or counts from when it was written ("tomorrow", "next week"), is resolved from it, unless the text states its own date. An expression gives it as text, such as {{ $now.toISODate() }} (today in the workflow\'s time zone). An expression that gives no day for an item, as one reading a missing field or a date it cannot read does, stops that item with an error, and so does a date object, a number or a list, since it takes a day written as text. Left empty, it is the day the write arrives, in the Time Zone when one is given, else in UTC.',
 		displayOptions: {
 			show: {
 				operation: ['write'],
